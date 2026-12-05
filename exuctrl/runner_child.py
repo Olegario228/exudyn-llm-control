@@ -14,6 +14,7 @@ corrupt the protocol by printing. This file must not import anything from the gr
 import json
 import math
 import os
+import signal
 import sys
 import time
 import traceback
@@ -22,6 +23,14 @@ import traceback
 START_CPU = 2.0   # must match the budgets in sandbox.py
 ACT_CPU = 0.05
 
+# Bound before any submission code runs, so replacing time.process_time or signal.setitimer on the
+# modules afterwards does not change what the child measures or reports.
+_process_time = time.process_time
+_setitimer = getattr(signal, "setitimer", None)  # POSIX only
+_signal = signal.signal
+_SIGPROF = getattr(signal, "SIGPROF", None)
+_ITIMER_PROF = getattr(signal, "ITIMER_PROF", None)
+
 
 class _Budget(BaseException):
     pass
@@ -29,19 +38,17 @@ class _Budget(BaseException):
 
 def _cpu_limit(seconds):
     """Interrupt the submission once it has used `seconds` of CPU time (POSIX; no-op elsewhere)."""
-    import signal
-    if not hasattr(signal, "setitimer"):
+    if _setitimer is None:
         return
     def handler(signum, frame):
         raise _Budget()
-    signal.signal(signal.SIGPROF, handler)
-    signal.setitimer(signal.ITIMER_PROF, seconds)
+    _signal(_SIGPROF, handler)
+    _setitimer(_ITIMER_PROF, seconds)
 
 
 def _cpu_clear():
-    import signal
-    if hasattr(signal, "setitimer"):
-        signal.setitimer(signal.ITIMER_PROF, 0)
+    if _setitimer is not None:
+        _setitimer(_ITIMER_PROF, 0)
 
 
 def main() -> None:
@@ -79,7 +86,7 @@ def main() -> None:
                 err("load_error", e)
         elif cmd == "start":
             try:
-                c0 = time.process_time()
+                c0 = _process_time()
                 _cpu_limit(START_CPU * 1.5)
                 try:
                     ctrl = ns["make_controller"](dict(msg["params"]))
@@ -87,20 +94,20 @@ def main() -> None:
                     _cpu_clear()
                 if not callable(ctrl):
                     raise TypeError("make_controller must return a callable control(obs, t)")
-                send({"ok": True, "cpu": time.process_time() - c0})
+                send({"ok": True, "cpu": _process_time() - c0})
             except _Budget:
                 send({"error": "timeout", "detail": f"make_controller exceeded {START_CPU}s CPU"})
             except BaseException as e:  # noqa: BLE001
                 err("init_error", e)
         elif cmd == "act":
             try:
-                c0 = time.process_time()
+                c0 = _process_time()
                 _cpu_limit(ACT_CPU * 4)
                 try:
                     u = ctrl(np.asarray(msg["obs"], dtype=float), float(msg["t"]))
                 finally:
                     _cpu_clear()
-                cpu = time.process_time() - c0
+                cpu = _process_time() - c0
             except _Budget:
                 send({"error": "timeout", "detail": f"control() exceeded {ACT_CPU * 1000:.0f} ms CPU"})
                 continue
