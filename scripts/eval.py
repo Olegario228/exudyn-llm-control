@@ -25,8 +25,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from exuctrl import ParallelGrader, build_messages, load_tasks, make_sandbox  # noqa: E402
 from exuctrl.metrics import format_summary, summarize  # noqa: E402
-from exuctrl.multiturn import conversation_rows, format_turns, run_multiturn, summarize_turns  # noqa: E402
+from exuctrl.multiturn import (conversation_rows, conversation_seed, format_turns, run_multiturn,  # noqa: E402
+                               summarize_turns)
 from exuctrl.prompts import PROMPT_VERSION  # noqa: E402
+
+# requests that still failed after all retries (graded as no_code): (task_id, sample) or (conversation, turn)
+GEN_FAILURES: list[tuple] = []
 
 
 def sampler_ref(tasks, n, args):
@@ -50,6 +54,7 @@ def sampler_openai(tasks, n, args):
             except Exception as e:  # noqa: BLE001
                 if attempt == 2:
                     print(f"[warn] {t.id}#{i}: {e}", file=sys.stderr)
+                    GEN_FAILURES.append((t.id, i))
                     return t.id, ""
                 time.sleep(3 * 2 ** attempt)
 
@@ -117,6 +122,7 @@ def chat_openai(args):
                 except Exception as e:  # noqa: BLE001  (e.g. context too long: the turn counts as "no code")
                     if attempt == 2:
                         print(f"[warn] conversation {i} turn {turn + 1}: {e}", file=sys.stderr)
+                        GEN_FAILURES.append((i, turn))
                         return ""
                     time.sleep(3 * 2 ** attempt)
         with ThreadPoolExecutor(max_workers=args.concurrency) as ex:
@@ -177,6 +183,9 @@ def main():
         tasks += [replace(t, split="train_heldout") for t in gen if int(t.id.rsplit("/g", 1)[1]) >= args.heldout_offset]
     if not tasks:
         sys.exit("no tasks selected")
+    if len({t.id for t in tasks}) < len(tasks):
+        sys.exit(f"--heldout-generated: --n-generated {args.n_generated} > --heldout-offset {args.heldout_offset} "
+                 "puts the same generated tasks in train and train_heldout")
     name = args.name or f"{args.backend}-{(args.model or 'ref').replace('/', '_')}-{time.strftime('%Y%m%d-%H%M%S')}"
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -190,17 +199,18 @@ def main():
         completions = SAMPLERS[args.backend](tasks, args.samples, args)
         t_gen = time.time() - t0
         by_id = {t.id: t for t in tasks}
-        pairs = [(by_id[tid], c) for tid, cs in completions.items() for c in cs]
+        # same scoring seed as turn 1 of the multi-turn mode, so --seed reproduces the grades
+        jobs = [(by_id[tid], i, c, conversation_seed(args.seed, tid, i)) for tid, cs in completions.items()
+                for i, c in enumerate(cs)]
         with ParallelGrader(make_sandbox(args.sandbox), workers=args.workers) as g:
-            results = g.grade(pairs, episodes=args.episodes)
+            results = g.grade_each([(task, c, {"episodes": args.episodes, "seed": s}) for task, _, c, s in jobs])
 
-        rows, counter = [], {}
-        for (task, comp), res in zip(pairs, results):
-            i = counter.get(task.id, 0)
-            counter[task.id] = i + 1
+        rows, failed = [], set(GEN_FAILURES)
+        for (task, i, comp, s), res in zip(jobs, results):
             rows.append({"run": name, "model": args.model, "adapter": args.adapter, "task_id": task.id,
                          "family": task.family, "split": task.split, "difficulty": task.difficulty, "sample": i,
-                         "completion": comp, **res.to_dict()})
+                         "seed": s, "completion": comp, **res.to_dict(),
+                         **({"generation_failed": True} if (task.id, i) in failed else {})})
     path = out_dir / f"{name}.jsonl"
     with path.open("w", encoding="utf-8") as f:
         for r in rows:
@@ -209,6 +219,7 @@ def main():
     summary["meta"] = {"name": name, "prompt_version": PROMPT_VERSION, "backend": args.backend, "model": args.model,
                        "adapter": args.adapter, "samples": args.samples, "temperature": args.temperature,
                        "split": args.split, "sandbox": args.sandbox, "turns": args.turns,
+                       "seed": args.seed, "generation_failures": len(GEN_FAILURES),
                        "gen_seconds": round(t_gen, 1), "grade_seconds": round(time.time() - t0 - t_gen, 1)}
     if args.turns > 1:
         summary["multiturn"] = summarize_turns(rows)
@@ -218,6 +229,9 @@ def main():
     if args.turns > 1:
         print("\n" + format_turns(summary["multiturn"]))
     print(f"\n[eval] rollouts -> {path}", file=sys.stderr)
+    if GEN_FAILURES:
+        print(f"[eval] WARNING: {len(GEN_FAILURES)} generation request(s) failed after 3 attempts; their answers are "
+              "empty and count as no_code above (generation_failed* fields in the rollouts)", file=sys.stderr)
 
 
 def run_multiturn_eval(tasks, args, name):
@@ -237,6 +251,8 @@ def run_multiturn_eval(tasks, args, name):
                               feedback_episodes=args.feedback_episodes, episodes=args.episodes, seed=args.seed,
                               log=lambda s: print(f"[eval] {s}", file=sys.stderr, flush=True))
     rows = conversation_rows(convs, {"run": name, "model": args.model, "adapter": args.adapter})
+    for i, turn in GEN_FAILURES:  # conversation index = row index
+        rows[i].setdefault("generation_failed_turns", []).append(turn + 1)
     return rows, t_gen
 
 
