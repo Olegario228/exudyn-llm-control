@@ -14,12 +14,12 @@ from exuctrl import build_messages, load_tasks  # noqa: E402
 from exuctrl.prompts import PROMPT_VERSION  # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--split", default="test,test_ood")
+ap.add_argument("--split", default="test,test_ood", help="comma list of train,test,test_ood or 'all'")
 ap.add_argument("--n-generated", type=int, default=20)
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 with open(a.out, "w", encoding="utf-8") as f:
-    for t in load_tasks(split=a.split.split(","), n_generated=a.n_generated):
+    for t in load_tasks(split=None if a.split == "all" else a.split.split(","), n_generated=a.n_generated):
         f.write(json.dumps({"task_id": t.id, "split": t.split, "prompt_version": PROMPT_VERSION,
                             "messages": build_messages(t)}) + "\n")
 print(f"prompts -> {a.out}")

@@ -11,7 +11,7 @@ dependencies = ["exudyn>=1.11", "numpy>=1.26", "scipy>=1.11"]
 
 [project.optional-dependencies]
 eval = ["openai>=1.40"]
-train = ["torch", "transformers>=4.56", "trl>=0.23", "peft>=0.17", "datasets>=3.0", "accelerate"]
+train = ["torch", "transformers>=4.56", "trl>=0.23", "peft>=0.17", "datasets>=3.0", "accelerate", "matplotlib"]
 dev = ["pytest>=8", "pytest-xdist"]
 
 [tool.setuptools]

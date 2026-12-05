@@ -81,13 +81,15 @@ def sampler_hf(tasks, n, args):
                                          **({"enable_thinking": False} if args.no_thinking else {}))
         enc = tok([prompt], return_tensors="pt").to(model.device)
         texts = []
+        sample = args.temperature > 0  # greedy decoding gives one answer; transformers rejects several sequences
         for start in range(0, n, args.hf_batch):
             m = min(args.hf_batch, n - start)
             with torch.no_grad():
-                gen = model.generate(**enc, do_sample=args.temperature > 0, temperature=max(args.temperature, 1e-5),
-                                     top_p=args.top_p, max_new_tokens=args.max_tokens, num_return_sequences=m,
-                                     pad_token_id=tok.pad_token_id)
-            texts += tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+                gen = model.generate(**enc, do_sample=sample, temperature=max(args.temperature, 1e-5),
+                                     top_p=args.top_p, max_new_tokens=args.max_tokens,
+                                     num_return_sequences=m if sample else 1, pad_token_id=tok.pad_token_id)
+            dec = tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+            texts += dec if sample else dec * m
         out[t.id] = texts
         print(f"  generated {idx + 1}/{len(tasks)} {t.id}", file=sys.stderr)
     return out

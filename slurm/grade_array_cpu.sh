@@ -13,5 +13,5 @@
 set -euo pipefail
 module load python   # or the module/venv you use on Roihu-CPU (x86_64)
 source ~/venvs/exuctrl-cpu/bin/activate
-python scripts/grade_rollouts.py "$1" --shard "$SLURM_ARRAY_TASK_ID" --num-shards 16 \
+python scripts/grade_rollouts.py "$1" --shard "$SLURM_ARRAY_TASK_ID" --num-shards "${SLURM_ARRAY_TASK_COUNT:-16}" \
     --workers "$SLURM_CPUS_PER_TASK" --out graded/

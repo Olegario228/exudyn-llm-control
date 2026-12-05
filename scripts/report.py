@@ -53,7 +53,8 @@ def multiturn_section(name: str, rows: list[dict]) -> list[str]:
               + " -> ".join(f"{x['reward']:.2f}" for x in ex["turns"]) + "):\n")
     for x in ex["turns"]:
         code = extract_code(x["completion"]) or "(no code block)"
-        md.append(f"**Turn {x['turn']}** ({x['status']}, reward {x['reward']:.2f}):\n\n```python\n{code[:1500]}```\n")
+        md.append(f"**Turn {x['turn']}** ({x['status']}, reward {x['reward']:.2f}):\n\n"
+                  f"```python\n{code[:1500].rstrip()}\n```\n")
         if x.get("feedback"):
             md.append(f"Feedback shown to the model:\n\n```text\n{x['feedback']}\n```\n")
     md.append("")

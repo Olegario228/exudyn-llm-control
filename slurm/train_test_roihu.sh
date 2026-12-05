@@ -32,7 +32,7 @@ python3 scripts/train_grpo.py --model "$MODEL" --max-steps "${STEPS:-6}" \
     --temperature "${TRAIN_TEMPERATURE:-1.0}" --workers "$WORKERS" \
     --use-vllm --vllm-gpu-memory "${VLLM_TRAIN_MEM:-0.35}" --save-steps 1000 --output-dir "$TMPDIR/grpo" \
     || status=$?
-kill $MON
+kill "$MON" 2>/dev/null || true   # under set -e, a monitor that already exited must not skip the report
 echo "peak GPU memory: $(sort -n "$TMPDIR/gpumem.txt" | tail -n 1) MiB of $(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits) MiB"
 if [ "$status" -ne 0 ]; then
     echo "=== train test FAILED (exit $status); look for 'Traceback' / 'OutOfMemoryError' above"

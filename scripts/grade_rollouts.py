@@ -37,6 +37,8 @@ def main():
                 out.write(p.read_text(encoding="utf-8"))
         print(f"merged -> {a.out}")
         return
+    if not a.input:
+        ap.error("input is required unless --merge is given")
 
     rows = [json.loads(x) for x in open(a.input, encoding="utf-8") if x.strip()]
     mine = rows[a.shard::a.num_shards]
@@ -48,7 +50,8 @@ def main():
     with path.open("w", encoding="utf-8") as f:
         for r, g_ in zip(mine, res):
             t = tasks[r["task_id"]]
-            f.write(json.dumps({**r, "family": t.family, "split": t.split, **g_.to_dict()}) + "\n")
+            # the row's split wins: eval.py labels unseen generated tasks "train_heldout"
+            f.write(json.dumps({"family": t.family, "split": t.split, **r, **g_.to_dict()}) + "\n")
     print(f"shard {a.shard}/{a.num_shards}: {len(mine)} graded -> {path}")
 
 
