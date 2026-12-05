@@ -24,6 +24,7 @@ import json
 import math
 import os
 import random
+import secrets
 import sys
 import threading
 from collections import Counter
@@ -76,12 +77,19 @@ class ExudynControlReward:
         self.log_path = log_path
         self.train_reward = train_reward
         self.lock = threading.Lock()
+        self.tasks = {}  # task id -> Task, resolved once
         self.__name__ = "exudyn_control"  # TRL uses this name in its logs
 
     def __call__(self, prompts, completions, task_id, **kwargs):
-        tasks = [get_task(t, n_generated=self.n_generated) for t in task_id]
+        for t in set(task_id) - set(self.tasks):
+            self.tasks[t] = get_task(t, n_generated=self.n_generated)
+        tasks = [self.tasks[t] for t in task_id]
         texts = [completion_text(c) for c in completions]
-        results = self.grader.grade(list(zip(tasks, texts)), episodes=self.episodes)
+        # Common random numbers: all completions of a task in this call (a GRPO group) are graded on the same
+        # episodes, so the within-group advantage reflects the controllers, not the episode draw. New seeds per call.
+        seeds = {t: secrets.randbelow(2**31) for t in set(task_id)}
+        results = self.grader.grade_each([(t, text, {"episodes": self.episodes, "seed": seeds[t.id]})
+                                          for t, text in zip(tasks, texts)])
         rewards = []
         for t, r in zip(tasks, results):
             if self.train_reward == "eval" or not r.episodes:
@@ -108,10 +116,13 @@ class ExudynControlReward:
 
         state = kwargs.get("trainer_state")
         step = getattr(state, "global_step", None)
+        sample = Counter()  # index of the completion within its group
         with self.lock, self.log_path.open("a", encoding="utf-8") as f:
             for t, text, r, tr in zip(tasks, texts, results, rewards):
                 f.write(json.dumps({"step": step, "task_id": t.id, "family": t.family, "split": t.split,
-                                    "sample": 0, "completion": text, **r.to_dict(), "train_reward": tr}) + "\n")
+                                    "sample": sample[t.id], "seed": seeds[t.id], "completion": text, **r.to_dict(),
+                                    "train_reward": tr}) + "\n")
+                sample[t.id] += 1
         return rewards
 
 
@@ -157,6 +168,12 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
+    # ---- data: only the TRAIN split; test / test_ood stay unseen for the before/after eval
+    fams = args.families.split(",") if args.families else None
+    train_tasks = load_tasks(split="train", families=fams, n_generated=args.n_generated)
+    if not train_tasks:
+        sys.exit(f"no train tasks for --families {args.families} (holdout families have no train split)")
+
     import torch
     from datasets import Dataset
     from peft import LoraConfig
@@ -167,9 +184,6 @@ def main():
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    # ---- data: only the TRAIN split; test / test_ood stay unseen for the before/after eval
-    fams = args.families.split(",") if args.families else None
-    train_tasks = load_tasks(split="train", families=fams, n_generated=args.n_generated)
     rows = [{"prompt": build_messages(t), "task_id": t.id} for t in train_tasks]
     # repeat so the sampler never runs dry within max_steps
     reps = max(1, (args.max_steps * args.prompts_per_step) // len(rows) + 1)
