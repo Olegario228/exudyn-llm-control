@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 
 ALLOWED_IMPORTS = {
-    "numpy", "math", "cmath", "scipy", "scipy.linalg", "scipy.signal", "functools", "itertools",
+    "numpy", "numpy.linalg", "math", "cmath", "scipy", "scipy.linalg", "scipy.signal", "functools", "itertools",
     "collections", "typing", "dataclasses",
 }
 BANNED_NAMES = {
